@@ -1,0 +1,722 @@
+import { describe, it, expect, beforeEach } from 'vitest'
+import { createHarness, LoopNotDefinedError, type Harness, type LoopDefinition } from '@noetaris/harness'
+import {
+  runStep,
+  runRoute,
+  StepNotFoundError,
+  NoRunFunctionError,
+  NoRouteFunctionError,
+} from './step-testing.js'
+
+// -----------------------------------------------------------------------
+// Harness stub factory helpers
+// -----------------------------------------------------------------------
+
+function makeHarnessStub(def: LoopDefinition): Harness<unknown, unknown, never, never> {
+  return {
+    provide: () => { throw new Error('not implemented') },
+    store: () => { throw new Error('not implemented') },
+    loop: () => { throw new Error('not implemented') },
+    definition: () => def,
+  } as unknown as Harness<unknown, unknown, never, never>
+}
+
+function makeLoopDef(steps: LoopDefinition['steps']): LoopDefinition {
+  return {
+    startCalled: true,
+    entryStep: steps[0]?.name,
+    steps,
+    onError: undefined,
+  }
+}
+
+function makeNotDefinedHarness(): Harness<unknown, unknown, never, never> {
+  return {
+    provide: () => { throw new Error('not implemented') },
+    store: () => { throw new Error('not implemented') },
+    loop: () => { throw new Error('not implemented') },
+    definition: () => { throw new LoopNotDefinedError() },
+  } as unknown as Harness<unknown, unknown, never, never>
+}
+
+// -----------------------------------------------------------------------
+// Group 1: runStep — core success path
+// -----------------------------------------------------------------------
+
+describe('runStep', () => {
+
+  describe('core success path', () => {
+
+    it('returns state from synchronous step run function', async () => {
+      // arrange
+      const harness = makeHarnessStub(makeLoopDef([{
+        name: 'think',
+        run: (_state, _ctx) => ({ count: 1 }),
+        route: undefined,
+        transitions: [],
+        next: undefined,
+        errorAware: false,
+      }]))
+      const options = { slots: {}, state: {} }
+
+      // act
+      const result = await runStep(harness, 'think', options)
+
+      // assert
+      expect(result.state).toEqual({ count: 1 })
+      expect(result.interrupted).toBeNull()
+      expect(result.error).toBeNull()
+      expect(result.events).toEqual([])
+    })
+
+    it('returns state from async step run function', async () => {
+      // arrange
+      const harness = makeHarnessStub(makeLoopDef([{
+        name: 'think',
+        run: async (_state, _ctx) => ({ answer: 'yes' }),
+        route: undefined,
+        transitions: [],
+        next: undefined,
+        errorAware: false,
+      }]))
+      const options = { slots: {}, state: {} }
+
+      // act
+      const result = await runStep(harness, 'think', options)
+
+      // assert
+      expect(result.state).toEqual({ answer: 'yes' })
+      expect(result.interrupted).toBeNull()
+      expect(result.error).toBeNull()
+      expect(result.events).toEqual([])
+    })
+
+  })
+
+  // -----------------------------------------------------------------------
+  // Group 2: runStep — event capture
+  // -----------------------------------------------------------------------
+
+  describe('event capture', () => {
+
+    it('captures multiple emit calls in call order with payloads', async () => {
+      // arrange
+      const harness = makeHarnessStub(makeLoopDef([{
+        name: 'think',
+        run: (_state, ctx) => {
+          ctx.emit('tool.call', { id: '1' })
+          ctx.emit('tool.result', { id: '1' })
+          return {}
+        },
+        route: undefined,
+        transitions: [],
+        next: undefined,
+        errorAware: false,
+      }]))
+      const options = { slots: {}, state: {} }
+
+      // act
+      const result = await runStep(harness, 'think', options)
+
+      // assert
+      expect(result.events).toEqual([
+        { name: 'tool.call', payload: { id: '1' } },
+        { name: 'tool.result', payload: { id: '1' } },
+      ])
+      expect(result.events).toHaveLength(2)
+    })
+
+    it('stores undefined payload when emit is called with no second argument', async () => {
+      // arrange
+      const harness = makeHarnessStub(makeLoopDef([{
+        name: 'think',
+        run: (_state, ctx) => {
+          ctx.emit('ping')
+          return {}
+        },
+        route: undefined,
+        transitions: [],
+        next: undefined,
+        errorAware: false,
+      }]))
+      const options = { slots: {}, state: {} }
+
+      // act
+      const result = await runStep(harness, 'think', options)
+
+      // assert
+      expect(result.events).toHaveLength(1)
+      expect(result.events[0]!.name).toBe('ping')
+      expect(result.events[0]!.payload).toBeUndefined()
+    })
+
+  })
+
+  // -----------------------------------------------------------------------
+  // Group 3: runStep — ctx assembly (slots and framework fields)
+  // -----------------------------------------------------------------------
+
+  describe('ctx assembly', () => {
+
+    it('user slot value is accessible on ctx inside the step', async () => {
+      // arrange
+      let capturedModel: unknown
+      const mockModel = { call: () => Promise.resolve('ok') }
+      const harness = makeHarnessStub(makeLoopDef([{
+        name: 'think',
+        run: (_state, ctx) => {
+          capturedModel = (ctx as unknown as { model: unknown }).model
+          return {}
+        },
+        route: undefined,
+        transitions: [],
+        next: undefined,
+        errorAware: false,
+      }]))
+      const options = { slots: { model: mockModel }, state: {} }
+
+      // act
+      const result = await runStep(harness, 'think', options)
+
+      // assert
+      expect(result.state).toEqual({})
+      expect(capturedModel).toBe(mockModel)
+    })
+
+    it('explicit sessionId and agentId options are injected into ctx', async () => {
+      // arrange
+      const harness = makeHarnessStub(makeLoopDef([{
+        name: 'think',
+        run: (_state, ctx) => ({ seenSession: ctx.sessionId, seenAgent: ctx.agentId }),
+        route: undefined,
+        transitions: [],
+        next: undefined,
+        errorAware: false,
+      }]))
+      const options = { slots: {}, state: {}, sessionId: 'my-session', agentId: 'my-agent' }
+
+      // act
+      const result = await runStep(harness, 'think', options)
+
+      // assert
+      expect(result.state).toEqual({ seenSession: 'my-session', seenAgent: 'my-agent' })
+    })
+
+    it('sessionId defaults to "test-session" and agentId defaults to "test-agent" when not provided', async () => {
+      // arrange
+      const harness = makeHarnessStub(makeLoopDef([{
+        name: 'think',
+        run: (_state, ctx) => ({ seenSession: ctx.sessionId, seenAgent: ctx.agentId }),
+        route: undefined,
+        transitions: [],
+        next: undefined,
+        errorAware: false,
+      }]))
+      const options = { slots: {}, state: {} }
+
+      // act
+      const result = await runStep(harness, 'think', options)
+
+      // assert
+      expect(result.state).toEqual({ seenSession: 'test-session', seenAgent: 'test-agent' })
+    })
+
+    it('runId defaults to a non-empty UUID string when not provided', async () => {
+      // arrange
+      const harness = makeHarnessStub(makeLoopDef([{
+        name: 'think',
+        run: (_state, ctx) => ({ seenRunId: ctx.runId }),
+        route: undefined,
+        transitions: [],
+        next: undefined,
+        errorAware: false,
+      }]))
+      const options = { slots: {}, state: {} }
+
+      // act
+      const result = await runStep(harness, 'think', options)
+
+      // assert
+      expect(typeof (result.state as { seenRunId: unknown }).seenRunId).toBe('string')
+      expect((result.state as { seenRunId: string }).seenRunId.length).toBeGreaterThan(0)
+    })
+
+    it('explicit runId option is injected into ctx', async () => {
+      // arrange
+      const harness = makeHarnessStub(makeLoopDef([{
+        name: 'think',
+        run: (_state, ctx) => ({ seenRunId: ctx.runId }),
+        route: undefined,
+        transitions: [],
+        next: undefined,
+        errorAware: false,
+      }]))
+      const options = { slots: {}, state: {}, runId: 'run-123' }
+
+      // act
+      const result = await runStep(harness, 'think', options)
+
+      // assert
+      expect((result.state as { seenRunId: string }).seenRunId).toBe('run-123')
+    })
+
+  })
+
+  // -----------------------------------------------------------------------
+  // Group 4: runStep — interrupt replay
+  // -----------------------------------------------------------------------
+
+  describe('interrupt replay', () => {
+
+    it('step receives pre-loaded response for matching interrupt ID', async () => {
+      // arrange
+      const harness = makeHarnessStub(makeLoopDef([{
+        name: 'think',
+        run: async (_state, ctx) => {
+          const lang = await ctx.interrupt('Choose language?', 'lang-choice')
+          return { lang }
+        },
+        route: undefined,
+        transitions: [],
+        next: undefined,
+        errorAware: false,
+      }]))
+      const options = { slots: {}, state: {}, interruptResponses: { 'lang-choice': 'TypeScript' } }
+
+      // act
+      const result = await runStep(harness, 'think', options)
+
+      // assert
+      expect(result.state).toEqual({ lang: 'TypeScript' })
+      expect(result.interrupted).toBeNull()
+      expect(result.error).toBeNull()
+    })
+
+    it('same interrupt ID called twice returns the pre-loaded response both times', async () => {
+      // arrange
+      const harness = makeHarnessStub(makeLoopDef([{
+        name: 'think',
+        run: async (_state, ctx) => {
+          const a = await ctx.interrupt('Q1?', 'lang-choice')
+          const b = await ctx.interrupt('Q2?', 'lang-choice')
+          return { a, b }
+        },
+        route: undefined,
+        transitions: [],
+        next: undefined,
+        errorAware: false,
+      }]))
+      const options = { slots: {}, state: {}, interruptResponses: { 'lang-choice': 'TypeScript' } }
+
+      // act
+      const result = await runStep(harness, 'think', options)
+
+      // assert
+      expect(result.state).toEqual({ a: 'TypeScript', b: 'TypeScript' })
+      expect(result.interrupted).toBeNull()
+    })
+
+  })
+
+  // -----------------------------------------------------------------------
+  // Group 5: runStep — interrupt pause
+  // -----------------------------------------------------------------------
+
+  describe('interrupt pause', () => {
+
+    it('captures interrupt pause with explicit ID when no response pre-loaded', async () => {
+      // arrange
+      const harness = makeHarnessStub(makeLoopDef([{
+        name: 'think',
+        run: async (_state, ctx) => {
+          await ctx.interrupt('Preferred language?', 'lang-choice')
+          return {}
+        },
+        route: undefined,
+        transitions: [],
+        next: undefined,
+        errorAware: false,
+      }]))
+      const options = { slots: {}, state: {} }
+
+      // act
+      const result = await runStep(harness, 'think', options)
+
+      // assert
+      expect(result.interrupted).toEqual({ interruptId: 'lang-choice', prompt: 'Preferred language?' })
+      expect(result.state).toBeNull()
+      expect(result.error).toBeNull()
+    })
+
+    it('auto-id assigns $auto:0 when no explicit ID given and no response pre-loaded', async () => {
+      // arrange
+      const harness = makeHarnessStub(makeLoopDef([{
+        name: 'think',
+        run: async (_state, ctx) => {
+          await ctx.interrupt('First?')
+          return {}
+        },
+        route: undefined,
+        transitions: [],
+        next: undefined,
+        errorAware: false,
+      }]))
+      const options = { slots: {}, state: {} }
+
+      // act
+      const result = await runStep(harness, 'think', options)
+
+      // assert
+      expect(result.interrupted).toEqual({ interruptId: '$auto:0', prompt: 'First?' })
+    })
+
+    it('auto-id counter increments per call; first auto-id replays, second pauses', async () => {
+      // arrange
+      const harness = makeHarnessStub(makeLoopDef([{
+        name: 'think',
+        run: async (_state, ctx) => {
+          const first = await ctx.interrupt('Q1?')
+          const second = await ctx.interrupt('Q2?')
+          return { first, second }
+        },
+        route: undefined,
+        transitions: [],
+        next: undefined,
+        errorAware: false,
+      }]))
+      const options = { slots: {}, state: {}, interruptResponses: { '$auto:0': 'first-response' } }
+
+      // act
+      const result = await runStep(harness, 'think', options)
+
+      // assert
+      expect(result.interrupted).toEqual({ interruptId: '$auto:1', prompt: 'Q2?' })
+      expect(result.state).toBeNull()
+      expect(result.error).toBeNull()
+    })
+
+  })
+
+  // -----------------------------------------------------------------------
+  // Group 6: runStep — error capture
+  // -----------------------------------------------------------------------
+
+  describe('error capture', () => {
+
+    it('captures Error instance thrown by step in result.error', async () => {
+      // arrange
+      const harness = makeHarnessStub(makeLoopDef([{
+        name: 'think',
+        run: async (_state, ctx) => {
+          ctx.emit('before-throw')
+          throw new Error('something failed')
+        },
+        route: undefined,
+        transitions: [],
+        next: undefined,
+        errorAware: false,
+      }]))
+      const options = { slots: {}, state: {} }
+
+      // act
+      const result = await runStep(harness, 'think', options)
+
+      // assert
+      expect(result.error).toBeInstanceOf(Error)
+      expect(result.error!.message).toBe('something failed')
+      expect(result.state).toBeNull()
+      expect(result.interrupted).toBeNull()
+      expect(result.events).toEqual([{ name: 'before-throw', payload: undefined }])
+    })
+
+    it('wraps non-Error thrown value into an Error whose message contains the thrown value', async () => {
+      // arrange
+      const harness = makeHarnessStub(makeLoopDef([{
+        name: 'think',
+        run: () => { throw 'oops' },
+        route: undefined,
+        transitions: [],
+        next: undefined,
+        errorAware: false,
+      }]))
+      const options = { slots: {}, state: {} }
+
+      // act
+      const result = await runStep(harness, 'think', options)
+
+      // assert
+      expect(result.error).toBeInstanceOf(Error)
+      expect(result.error!.message).toContain('oops')
+      expect(result.state).toBeNull()
+    })
+
+  })
+
+  // -----------------------------------------------------------------------
+  // Group 7: runStep — ctx.keepAlive
+  // -----------------------------------------------------------------------
+
+  describe('ctx.keepAlive', () => {
+
+    it('ctx.keepAlive() with no arguments resolves without error (one-shot mode)', async () => {
+      // arrange
+      const harness = makeHarnessStub(makeLoopDef([{
+        name: 'think',
+        run: async (_state, ctx) => {
+          await ctx.keepAlive()
+          return { done: true }
+        },
+        route: undefined,
+        transitions: [],
+        next: undefined,
+        errorAware: false,
+      }]))
+      const options = { slots: {}, state: {} }
+
+      // act
+      const result = await runStep(harness, 'think', options)
+
+      // assert
+      expect(result.state).toEqual({ done: true })
+      expect(result.error).toBeNull()
+    })
+
+    it('ctx.keepAlive({ every }) returns a callable stop function (background mode)', async () => {
+      // arrange
+      const harness = makeHarnessStub(makeLoopDef([{
+        name: 'think',
+        run: (_state, ctx) => {
+          const stop = ctx.keepAlive({ every: 100 })
+          stop()
+          return { done: true }
+        },
+        route: undefined,
+        transitions: [],
+        next: undefined,
+        errorAware: false,
+      }]))
+      const options = { slots: {}, state: {} }
+
+      // act
+      const result = await runStep(harness, 'think', options)
+
+      // assert
+      expect(result.state).toEqual({ done: true })
+      expect(result.error).toBeNull()
+    })
+
+  })
+
+  // -----------------------------------------------------------------------
+  // Group 9 (runStep portion): setup-time error throws
+  // -----------------------------------------------------------------------
+
+  describe('setup-time error throws', () => {
+
+    it('throws LoopNotDefinedError when harness.definition() throws', async () => {
+      // arrange
+      const harness = makeNotDefinedHarness()
+      const options = { slots: {}, state: {} }
+
+      // act / assert
+      await expect(runStep(harness, 'think', options)).rejects.toThrow(LoopNotDefinedError)
+    })
+
+    it('throws StepNotFoundError with message including the step name', async () => {
+      // arrange
+      const harness = makeHarnessStub(makeLoopDef([
+        {
+          name: 'think',
+          run: (_s, _c) => ({}),
+          route: undefined,
+          transitions: [],
+          next: undefined,
+          errorAware: false,
+        },
+        {
+          name: 'act',
+          run: (_s, _c) => ({}),
+          route: undefined,
+          transitions: [],
+          next: undefined,
+          errorAware: false,
+        },
+      ]))
+      const options = { slots: {}, state: {} }
+
+      // act
+      let thrown: unknown
+      try {
+        await runStep(harness, 'unknown-step', options)
+      } catch (e) {
+        thrown = e
+      }
+
+      // assert
+      expect(thrown).toBeInstanceOf(StepNotFoundError)
+      expect((thrown as StepNotFoundError).name).toBe('StepNotFoundError')
+      expect((thrown as StepNotFoundError).message).toContain('unknown-step')
+    })
+
+    it('throws NoRunFunctionError for a decision-only step', async () => {
+      // arrange
+      const harness = makeHarnessStub(makeLoopDef([{
+        name: 'decide',
+        run: undefined,
+        route: (_s) => 'done',
+        transitions: [],
+        next: undefined,
+        errorAware: false,
+      }]))
+      const options = { slots: {}, state: {} }
+
+      // act
+      let thrown: unknown
+      try {
+        await runStep(harness, 'decide', options)
+      } catch (e) {
+        thrown = e
+      }
+
+      // assert
+      expect(thrown).toBeInstanceOf(NoRunFunctionError)
+      expect((thrown as NoRunFunctionError).name).toBe('NoRunFunctionError')
+      expect((thrown as NoRunFunctionError).message).toContain('decide')
+    })
+
+  })
+
+})
+
+// -----------------------------------------------------------------------
+// Group 8: runRoute — core behavior
+// -----------------------------------------------------------------------
+
+describe('runRoute', () => {
+
+  describe('core behavior', () => {
+
+    it('returns the signal string from the route function based on state', () => {
+      // arrange
+      const harness = makeHarnessStub(makeLoopDef([{
+        name: 'think',
+        run: undefined,
+        route: (state) => (state as { phase?: string }).phase === 'act' ? 'has-tools' : 'done',
+        transitions: [],
+        next: undefined,
+        errorAware: false,
+      }]))
+      const options = { state: { phase: 'act' } }
+
+      // act
+      const result = runRoute(harness, 'think', options)
+
+      // assert
+      expect(result).toBe('has-tools')
+    })
+
+    it('returns constant signal string from trivial route function', () => {
+      // arrange
+      const harness = makeHarnessStub(makeLoopDef([{
+        name: 'think',
+        run: undefined,
+        route: (_state) => 'done',
+        transitions: [],
+        next: undefined,
+        errorAware: false,
+      }]))
+      const options = { state: {} }
+
+      // act
+      const result = runRoute(harness, 'think', options)
+
+      // assert
+      expect(result).toBe('done')
+    })
+
+    it('absent framework fields default to null in the route state argument', () => {
+      // arrange
+      let capturedInterrupt: unknown = undefined
+      const harness = makeHarnessStub(makeLoopDef([{
+        name: 'think',
+        run: undefined,
+        route: (state) => {
+          capturedInterrupt = (state as { $interrupt?: unknown }).$interrupt
+          return (state as { $interrupt?: unknown }).$interrupt ? 'interrupted' : 'next'
+        },
+        transitions: [],
+        next: undefined,
+        errorAware: false,
+      }]))
+      const options = { state: {} }
+
+      // act
+      const result = runRoute(harness, 'think', options)
+
+      // assert
+      expect(result).toBe('next')
+      expect(capturedInterrupt).toBeNull()
+    })
+
+  })
+
+  // -----------------------------------------------------------------------
+  // Group 9 (runRoute portion): setup-time error throws
+  // -----------------------------------------------------------------------
+
+  describe('setup-time error throws', () => {
+
+    it('throws NoRouteFunctionError for a step with no route', () => {
+      // arrange
+      const harness = makeHarnessStub(makeLoopDef([{
+        name: 'think',
+        run: (_s, _c) => ({}),
+        route: undefined,
+        transitions: [],
+        next: undefined,
+        errorAware: false,
+      }]))
+      const options = { state: {} }
+
+      // act
+      let thrown: unknown
+      try {
+        runRoute(harness, 'think', options)
+      } catch (e) {
+        thrown = e
+      }
+
+      // assert
+      expect(thrown).toBeInstanceOf(NoRouteFunctionError)
+      expect((thrown as NoRouteFunctionError).name).toBe('NoRouteFunctionError')
+      expect((thrown as NoRouteFunctionError).message).toContain('think')
+    })
+
+    it('throws StepNotFoundError for unknown step name', () => {
+      // arrange
+      const harness = makeHarnessStub(makeLoopDef([{
+        name: 'think',
+        run: (_s, _c) => ({}),
+        route: (_s) => 'done',
+        transitions: [],
+        next: undefined,
+        errorAware: false,
+      }]))
+      const options = { state: {} }
+
+      // act / assert
+      expect(() => runRoute(harness, 'unknown-step', options)).toThrow(StepNotFoundError)
+    })
+
+    it('throws LoopNotDefinedError when harness.definition() throws', () => {
+      // arrange
+      const harness = makeNotDefinedHarness()
+      const options = { state: {} }
+
+      // act / assert
+      expect(() => runRoute(harness, 'think', options)).toThrow(LoopNotDefinedError)
+    })
+
+  })
+
+})
