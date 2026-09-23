@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import type { Harness } from '@noetaris/harness'
+import { isForkDef, type Harness, type LoopNode } from '@noetaris/harness'
 
 // -----------------------------------------------------------------------
 // Public interfaces
@@ -137,6 +137,29 @@ function makeEmitFn(
   }
 }
 
+/**
+ * Recursively locate a named node anywhere in the loop's nested structure — top-level steps,
+ * a fork itself (by its own name), or a step declared inside any of its branches, at any depth.
+ * Step names (and fork names) are globally unique across the whole nested structure — enforced
+ * by the validator — so a flat name search is unambiguous regardless of nesting.
+ */
+function findNode(nodes: readonly LoopNode[], stepName: string): LoopNode | undefined {
+  for (const node of nodes) {
+    if (node.name === stepName) {
+      return node
+    }
+    if (isForkDef(node)) {
+      for (const branch of node.branches) {
+        const found = findNode(branch.definition.steps, stepName)
+        if (found !== undefined) {
+          return found
+        }
+      }
+    }
+  }
+  return undefined
+}
+
 function makeNoopKeepAlive(): (options?: { every: number }) => Promise<void> | (() => void) {
   return function keepAlive(options?: { every: number }): Promise<void> | (() => void) {
     if (options !== undefined && typeof options === 'object' && 'every' in options) {
@@ -167,10 +190,17 @@ export async function runStep<S, Ctx>(
   // setup-time: propagates LoopNotDefinedError if loop not yet defined
   const def = harness.definition()
 
-  const step = def.steps.find((s) => s.name === stepName)
-  if (step === undefined) {
+  const node = findNode(def.steps, stepName)
+  if (node === undefined) {
     throw new StepNotFoundError(stepName)
   }
+
+  // a fork has no run function of its own — same "decision-only node" treatment as a
+  // step with no run, just via a structural node type rather than an undefined field
+  if (isForkDef(node)) {
+    throw new NoRunFunctionError(stepName)
+  }
+  const step = node
 
   if (step.run === undefined) {
     throw new NoRunFunctionError(stepName)
@@ -243,10 +273,16 @@ export function runRoute<S, Ctx>(
   // setup-time: propagates LoopNotDefinedError if loop not yet defined
   const def = harness.definition()
 
-  const step = def.steps.find((s) => s.name === stepName)
-  if (step === undefined) {
+  const node = findNode(def.steps, stepName)
+  if (node === undefined) {
     throw new StepNotFoundError(stepName)
   }
+
+  // a fork has no route function of its own — same treatment as runStep's fork/run case
+  if (isForkDef(node)) {
+    throw new NoRouteFunctionError(stepName)
+  }
+  const step = node
 
   if (step.route === undefined) {
     throw new NoRouteFunctionError(stepName)

@@ -19,3 +19,9 @@ export {
   type OnInterruptCall,
   type OnEventCall,
 } from './mock-observer.js'
+
+export {
+  findBranch,
+  NotAForkCursorError,
+  BranchNotFoundError,
+} from './fork-testing.js'

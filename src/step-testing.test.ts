@@ -586,6 +586,189 @@ describe('runStep', () => {
 
   })
 
+  // -----------------------------------------------------------------------
+  // Group: fork/branch recursion (Phase 11)
+  // -----------------------------------------------------------------------
+
+  describe('fork/branch recursion (Phase 11)', () => {
+
+    it('finds and runs a step declared inside a single fork branch', async () => {
+      // arrange
+      const harness = makeHarnessStub(makeLoopDef([
+        {
+          name: 'review',
+          branches: [
+            {
+              name: 'credit',
+              definition: makeLoopDef([{
+                name: 'checkCredit',
+                run: (_s, _c) => ({ creditScore: 700 }),
+                route: undefined,
+                transitions: [],
+                next: undefined,
+                errorAware: false,
+              }]),
+            },
+          ],
+          next: undefined,
+        },
+      ]))
+      const options = { slots: {}, state: {} }
+
+      // act
+      const result = await runStep(harness, 'checkCredit', options)
+
+      // assert
+      expect(result.state).toEqual({ creditScore: 700 })
+      expect(result.error).toBeNull()
+    })
+
+    it('finds a step in the second branch when the first branch does not contain it', async () => {
+      // arrange
+      const harness = makeHarnessStub(makeLoopDef([
+        {
+          name: 'review',
+          branches: [
+            {
+              name: 'credit',
+              definition: makeLoopDef([{
+                name: 'checkCredit',
+                run: (_s, _c) => ({ creditScore: 700 }),
+                route: undefined,
+                transitions: [],
+                next: undefined,
+                errorAware: false,
+              }]),
+            },
+            {
+              name: 'fraud',
+              definition: makeLoopDef([{
+                name: 'checkFraud',
+                run: (_s, _c) => ({ fraudFlag: false }),
+                route: undefined,
+                transitions: [],
+                next: undefined,
+                errorAware: false,
+              }]),
+            },
+          ],
+          next: undefined,
+        },
+      ]))
+      const options = { slots: {}, state: {} }
+
+      // act
+      const result = await runStep(harness, 'checkFraud', options)
+
+      // assert
+      expect(result.state).toEqual({ fraudFlag: false })
+    })
+
+    it('throws NoRunFunctionError when stepName matches a fork\'s own name', async () => {
+      // arrange — a fork node has no run function, same as any decision-only node
+      const harness = makeHarnessStub(makeLoopDef([
+        {
+          name: 'review',
+          branches: [
+            {
+              name: 'credit',
+              definition: makeLoopDef([{
+                name: 'checkCredit',
+                run: (_s, _c) => ({}),
+                route: undefined,
+                transitions: [],
+                next: undefined,
+                errorAware: false,
+              }]),
+            },
+          ],
+          next: undefined,
+        },
+      ]))
+      const options = { slots: {}, state: {} }
+
+      // act
+      let thrown: unknown
+      try {
+        await runStep(harness, 'review', options)
+      } catch (e) {
+        thrown = e
+      }
+
+      // assert
+      expect(thrown).toBeInstanceOf(NoRunFunctionError)
+      expect((thrown as NoRunFunctionError).message).toContain('review')
+    })
+
+    it('throws StepNotFoundError when the name does not exist anywhere in the nested structure', async () => {
+      // arrange
+      const harness = makeHarnessStub(makeLoopDef([
+        {
+          name: 'review',
+          branches: [
+            {
+              name: 'credit',
+              definition: makeLoopDef([{
+                name: 'checkCredit',
+                run: (_s, _c) => ({}),
+                route: undefined,
+                transitions: [],
+                next: undefined,
+                errorAware: false,
+              }]),
+            },
+          ],
+          next: undefined,
+        },
+      ]))
+      const options = { slots: {}, state: {} }
+
+      // act / assert
+      await expect(runStep(harness, 'nonexistent', options)).rejects.toThrow(StepNotFoundError)
+    })
+
+    it('finds a step nested two levels deep (fork nested inside a branch)', async () => {
+      // arrange — decision #13: nested fork-in-branch is not specially supported or blocked;
+      // this confirms lookup itself generalizes, not a full nested-fork execution scenario
+      const harness = makeHarnessStub(makeLoopDef([
+        {
+          name: 'outerReview',
+          branches: [
+            {
+              name: 'outer',
+              definition: makeLoopDef([{
+                name: 'innerReview',
+                branches: [
+                  {
+                    name: 'inner',
+                    definition: makeLoopDef([{
+                      name: 'deepStep',
+                      run: (_s, _c) => ({ deep: true }),
+                      route: undefined,
+                      transitions: [],
+                      next: undefined,
+                      errorAware: false,
+                    }]),
+                  },
+                ],
+                next: undefined,
+              }]),
+            },
+          ],
+          next: undefined,
+        },
+      ]))
+      const options = { slots: {}, state: {} }
+
+      // act
+      const result = await runStep(harness, 'deepStep', options)
+
+      // assert
+      expect(result.state).toEqual({ deep: true })
+    })
+
+  })
+
 })
 
 // -----------------------------------------------------------------------
@@ -715,6 +898,98 @@ describe('runRoute', () => {
 
       // act / assert
       expect(() => runRoute(harness, 'think', options)).toThrow(LoopNotDefinedError)
+    })
+
+  })
+
+  // -----------------------------------------------------------------------
+  // Group: fork/branch recursion (Phase 11)
+  // -----------------------------------------------------------------------
+
+  describe('fork/branch recursion (Phase 11)', () => {
+
+    it('invokes the route function of a step declared inside a fork branch', () => {
+      // arrange
+      const harness = makeHarnessStub(makeLoopDef([
+        {
+          name: 'review',
+          branches: [
+            {
+              name: 'credit',
+              definition: makeLoopDef([{
+                name: 'checkCredit',
+                run: undefined,
+                route: (state) => (state as { creditScore?: number }).creditScore! > 600 ? 'approved' : 'declined',
+                transitions: [],
+                next: undefined,
+                errorAware: false,
+              }]),
+            },
+          ],
+          next: undefined,
+        },
+      ]))
+      const options = { state: { creditScore: 700 } }
+
+      // act
+      const result = runRoute(harness, 'checkCredit', options)
+
+      // assert
+      expect(result).toBe('approved')
+    })
+
+    it('throws NoRouteFunctionError when stepName matches a fork\'s own name', () => {
+      // arrange
+      const harness = makeHarnessStub(makeLoopDef([
+        {
+          name: 'review',
+          branches: [
+            {
+              name: 'credit',
+              definition: makeLoopDef([{
+                name: 'checkCredit',
+                run: (_s, _c) => ({}),
+                route: () => 'done',
+                transitions: [],
+                next: undefined,
+                errorAware: false,
+              }]),
+            },
+          ],
+          next: undefined,
+        },
+      ]))
+      const options = { state: {} }
+
+      // act / assert
+      expect(() => runRoute(harness, 'review', options)).toThrow(NoRouteFunctionError)
+    })
+
+    it('throws StepNotFoundError when the name does not exist anywhere in the nested structure', () => {
+      // arrange
+      const harness = makeHarnessStub(makeLoopDef([
+        {
+          name: 'review',
+          branches: [
+            {
+              name: 'credit',
+              definition: makeLoopDef([{
+                name: 'checkCredit',
+                run: (_s, _c) => ({}),
+                route: () => 'done',
+                transitions: [],
+                next: undefined,
+                errorAware: false,
+              }]),
+            },
+          ],
+          next: undefined,
+        },
+      ]))
+      const options = { state: {} }
+
+      // act / assert
+      expect(() => runRoute(harness, 'nonexistent', options)).toThrow(StepNotFoundError)
     })
 
   })
