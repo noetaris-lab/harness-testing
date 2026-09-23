@@ -1,6 +1,6 @@
 {
   "name": "@noetaris/harness-testing",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "Testing utilities for @noetaris/harness agents",
   "type": "module",
   "repository": {
@@ -38,7 +38,7 @@
       "esbuild"
     ]
   },
-	"dependencies": {},
+  "dependencies": {},
   "peerDependencies": {
     "@noetaris/harness": "*"
   },
