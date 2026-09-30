@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach } from 'vitest'
-import { createHarness, LoopNotDefinedError, type Harness, type LoopDefinition } from '@noetaris/harness'
+import { createHarness, LoopNotDefinedError, type Harness, type LoopDefinition, type StepDef } from '@noetaris/harness'
+import { runTool } from '@noetaris/harness-types'
 import {
   runStep,
   runRoute,
@@ -265,6 +266,180 @@ describe('runStep', () => {
   // -----------------------------------------------------------------------
   // Group 4: runStep — interrupt replay
   // -----------------------------------------------------------------------
+
+  describe('ctx.within', () => {
+
+    // A one-step harness whose step runs `run`.
+    function harnessWith(run: NonNullable<StepDef['run']>) {
+      return makeHarnessStub(makeLoopDef([{
+        name: 'work',
+        run,
+        route: undefined,
+        transitions: [],
+        next: undefined,
+        errorAware: false,
+      }]))
+    }
+
+    it('runs the callback and returns its value', async () => {
+      // arrange
+      const harness = harnessWith(async (_s, ctx) => ({ out: await ctx.within('tool.call', { toolCallId: 't1' }, async () => 'v') }))
+
+      // act
+      const result = await runStep(harness, 'work', { slots: {}, state: {} })
+
+      // assert
+      expect(result.state).toEqual({ out: 'v' })
+      expect(result.error).toBeNull()
+    })
+
+    it('reports tool.call and tool.result in events for a step that uses runTool', async () => {
+      // arrange
+      const harness = harnessWith(async (_s, ctx) => ({
+        out: await runTool(ctx, { id: 't1', name: 'search', input: { q: 'x' } }, async () => 'found'),
+      }))
+
+      // act
+      const result = await runStep(harness, 'work', { slots: {}, state: {} })
+
+      // assert
+      expect(result.state).toEqual({ out: 'found' })
+      expect(result.events).toEqual([
+        { name: 'tool.call', payload: { toolName: 'search', toolCallId: 't1' } },
+        { name: 'tool.result', payload: { toolName: 'search', toolCallId: 't1', durationMs: expect.any(Number) } },
+      ])
+    })
+
+    it('surfaces a failing tool as the step error and still reports tool.result with the error', async () => {
+      // arrange
+      const failure = new Error('tool failed')
+      const harness = harnessWith(async (_s, ctx) => ({
+        out: await runTool(ctx, { id: 't1', name: 'search', input: {} }, async () => { throw failure }),
+      }))
+
+      // act
+      const result = await runStep(harness, 'work', { slots: {}, state: {} })
+
+      // assert
+      expect(result.error).toBe(failure)
+      expect(result.state).toBeNull()
+      expect(result.events.map(e => e.name)).toEqual(['tool.call', 'tool.result'])
+      expect((result.events[1]!.payload as { error: unknown }).error).toBe(failure)
+    })
+
+    it('does not swallow a rejecting callback', async () => {
+      // arrange
+      const failure = new Error('callback failed')
+      const harness = harnessWith(async (_s, ctx) => ({
+        out: await ctx.within('tool.call', { toolCallId: 't1' }, async () => { throw failure }),
+      }))
+
+      // act
+      const result = await runStep(harness, 'work', { slots: {}, state: {} })
+
+      // assert
+      expect(result.error).toBe(failure)
+    })
+
+    it('keeps the events of concurrent runTool calls apart', async () => {
+      // arrange
+      const harness = harnessWith(async (_s, ctx) => {
+        const [a, b] = await Promise.all([
+          runTool(ctx, { id: 't1', name: 'search', input: {} }, async () => 'r1', { captureIO: true }),
+          runTool(ctx, { id: 't2', name: 'search', input: {} }, async () => 'r2', { captureIO: true }),
+        ])
+        return { a, b }
+      })
+
+      // act
+      const result = await runStep(harness, 'work', { slots: {}, state: {} })
+
+      // assert
+      expect(result.state).toEqual({ a: 'r1', b: 'r2' })
+      expect(result.events).toHaveLength(4)
+      for (const [id, value] of [['t1', 'r1'], ['t2', 'r2']] as const) {
+        const own = result.events.filter(e => (e.payload as { toolCallId: string }).toolCallId === id)
+        expect(own.map(e => e.name)).toEqual(['tool.call', 'tool.result'])
+        expect((own[1]!.payload as { result: unknown }).result).toBe(value)
+      }
+    })
+
+    it('overrides a slot named within with the framework function', async () => {
+      // arrange
+      const harness = harnessWith(async (_s, ctx) => ({ out: await ctx.within('x', {}, async () => 1) }))
+
+      // act
+      const result = await runStep(harness, 'work', { slots: { within: 'user-value' }, state: {} })
+
+      // assert
+      expect(result.state).toEqual({ out: 1 })
+    })
+
+    it('gives a step inside a fork branch the same within', async () => {
+      // arrange
+      const harness = makeHarnessStub(makeLoopDef([
+        {
+          name: 'review',
+          branches: [
+            {
+              name: 'credit',
+              definition: makeLoopDef([{
+                name: 'checkCredit',
+                run: async (_s, ctx) => ({ score: await ctx.within('tool.call', { toolCallId: 't1' }, async () => 700) }),
+                route: undefined,
+                transitions: [],
+                next: undefined,
+                errorAware: false,
+              }]),
+            },
+          ],
+          next: undefined,
+        },
+      ]))
+
+      // act
+      const result = await runStep(harness, 'checkCredit', { slots: {}, state: {} })
+
+      // assert
+      expect(result.state).toEqual({ score: 700 })
+    })
+
+    it('reports an interrupt raised inside within as interrupted', async () => {
+      // arrange
+      const harness = harnessWith(async (_s, ctx) => ({
+        out: await ctx.within('t', {}, async () => ctx.interrupt('q', 'i1')),
+      }))
+
+      // act
+      const result = await runStep(harness, 'work', { slots: {}, state: {} })
+
+      // assert
+      expect(result.interrupted).toEqual({ interruptId: 'i1', prompt: 'q' })
+      expect(result.error).toBeNull()
+    })
+
+    it('propagates a synchronous throw from the callback synchronously', async () => {
+      // arrange
+      const failure = new Error('sync')
+      const harness = harnessWith((_s, ctx) => {
+        let threw = false
+        let caught: unknown
+        try {
+          void ctx.within('x', {}, (() => { throw failure }) as () => Promise<never>)
+        } catch (e) {
+          threw = true
+          caught = e
+        }
+        return { threw, same: caught === failure }
+      })
+
+      // act
+      const result = await runStep(harness, 'work', { slots: {}, state: {} })
+
+      // assert
+      expect(result.state).toEqual({ threw: true, same: true })
+    })
+  })
 
   describe('interrupt replay', () => {
 

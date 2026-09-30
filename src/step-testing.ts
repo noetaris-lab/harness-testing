@@ -160,6 +160,11 @@ function findNode(nodes: readonly LoopNode[], stepName: string): LoopNode | unde
   return undefined
 }
 
+/** ctx.within under runStep: there is no observer, so the callback just runs. */
+function passthroughWithin<T>(_type: string, _payload: unknown, fn: () => Promise<T>): Promise<T> {
+  return fn()
+}
+
 function makeNoopKeepAlive(): (options?: { every: number }) => Promise<void> | (() => void) {
   return function keepAlive(options?: { every: number }): Promise<void> | (() => void) {
     if (options !== undefined && typeof options === 'object' && 'every' in options) {
@@ -221,6 +226,7 @@ export async function runStep<S, Ctx>(
     signal: options.signal ?? new AbortController().signal,
     interrupt: interruptFn,
     emit: emitFn,
+    within: passthroughWithin,
     keepAlive: keepAliveFn,
   }
 
