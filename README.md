@@ -56,6 +56,8 @@ runStep<S, Ctx>(
 
 Executes one step from the harness loop definition in isolation. Always resolves — interrupts and errors are captured in `StepResult` rather than thrown.
 
+The synthetic `ctx` has the same fields as a real step `ctx`. `ctx.within(type, payload, fn)` just runs `fn`, because there is no observer: a step that calls it, or `runTool` from `@noetaris/harness-types`, runs under `runStep`, and a rejection or throw from `fn` reaches the step as it would in a run.
+
 Throws `StepNotFoundError` if `stepName` doesn't exist in the loop, or `NoRunFunctionError` if the step has no `run` function (decision-only steps).
 
 #### `RunStepOptions<S, Ctx>`
@@ -79,7 +81,7 @@ Exactly one of `state`, `interrupted`, or `error` is non-null per call.
 | `state` | `Partial<S> \| null` | State update returned by the step. Null if interrupted or errored. |
 | `interrupted` | `{ interruptId: string; prompt: unknown } \| null` | Populated when the step called `ctx.interrupt()` without a matching `interruptResponses` entry. |
 | `error` | `Error \| null` | Error thrown by the step (non-interrupt errors only). |
-| `events` | `Array<{ name: string; payload: unknown }>` | All events emitted via `ctx.emit()` during the step, in call order. |
+| `events` | `Array<{ name: string; payload: unknown }>` | All events emitted via `ctx.emit()` during the step, in call order — including the `tool.call` and `tool.result` events that `runTool` emits. |
 
 #### Examples
 
@@ -116,6 +118,20 @@ const result = await runStep(harness, 'confirmAction', {
   interruptResponses: { 'confirm-delete': true },
 })
 expect(result.state?.confirmed).toBe(true)
+```
+
+**A step that calls tools with `runTool`:**
+
+```typescript
+const result = await runStep(harness, 'act', {
+  slots: {},
+  state: { toolCalls: [{ id: 't1', name: 'search', input: { q: 'x' } }] },
+})
+expect(result.state).toEqual({ outputs: ['found search'] })
+expect(result.events).toEqual([
+  { name: 'tool.call', payload: { toolName: 'search', toolCallId: 't1' } },
+  { name: 'tool.result', payload: { toolName: 'search', toolCallId: 't1', durationMs: expect.any(Number) } },
+])
 ```
 
 **Error capture:**
