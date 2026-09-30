@@ -363,7 +363,7 @@ describe('MockObserver', () => {
       const harness = makeMinimalHarness()
       const obs = new MockObserver()
       const noop = new MockObserver()
-      const composed = composeObservers(obs, noop)
+      const composed = composeObservers([obs, noop])
       const agent = createAgent('test-agent', harness, {})
 
       // act
