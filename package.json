@@ -1,6 +1,6 @@
 {
   "name": "@noetaris/harness-testing",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Testing utilities for @noetaris/harness agents",
   "type": "module",
   "repository": {
