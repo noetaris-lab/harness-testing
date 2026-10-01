@@ -191,7 +191,7 @@ const obs = new MockObserver()
 await agent.run({}, { observer: obs })
 
 obs.calls.onRunStart   // OnRunStartCall[]
-obs.calls.onRunEnd     // OnRunEndCall[]
+obs.calls.onRunEnd     // OnRunEndCall[] — event.error is present when the run ended with an error
 obs.calls.onStepStart  // OnStepStartCall[]
 obs.calls.onStepEnd    // OnStepEndCall[]
 obs.calls.onStepError  // OnStepErrorCall[]
