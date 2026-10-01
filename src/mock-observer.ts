@@ -12,7 +12,8 @@ export interface OnRunStartCall {
 /** Record of one onRunEnd call. */
 export interface OnRunEndCall {
   ctx: RunContext
-  event: { signal: string; durationMs: number }
+  /** The event as the harness passed it: `error` is present when the run ended with an error. */
+  event: { signal: string; durationMs: number; error?: unknown }
 }
 
 /** Record of one onStepStart call. */
@@ -121,7 +122,7 @@ export class MockObserver implements Observer {
     this.calls.onRunStart.push({ ctx })
   }
 
-  onRunEnd(ctx: RunContext, event: { signal: string; durationMs: number }): void {
+  onRunEnd(ctx: RunContext, event: { signal: string; durationMs: number; error?: unknown }): void {
     this.calls.onRunEnd.push({ ctx, event })
   }
 

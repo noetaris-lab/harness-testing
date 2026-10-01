@@ -1,7 +1,7 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, expectTypeOf } from 'vitest'
 import { createHarness, createAgent, composeObservers } from '@noetaris/harness'
 import type { SessionStore, StoredRun } from '@noetaris/harness'
-import { MockObserver } from './mock-observer.js'
+import { MockObserver, type OnRunEndCall } from './mock-observer.js'
 
 // -----------------------------------------------------------------------
 // Minimal hand-rolled SessionStore stub for integration tests
@@ -176,6 +176,41 @@ describe('MockObserver', () => {
       expect(obs.calls.onEvent[0]!.payload).toBeUndefined()
     })
 
+  })
+
+  describe('onRunEnd error', () => {
+
+    it('types the recorded and accepted event with an optional unknown error', () => {
+      type RunEndEvent = { signal: string; durationMs: number; error?: unknown }
+      expectTypeOf<OnRunEndCall['event']>().toEqualTypeOf<RunEndEvent>()
+      expectTypeOf<Parameters<MockObserver['onRunEnd']>[1]>().toEqualTypeOf<RunEndEvent>()
+    })
+
+    it('records the run error as passed', () => {
+      // arrange
+      const obs = new MockObserver()
+      const failure = new Error('step failed')
+
+      // act
+      obs.onRunEnd({ agentId: 'a', sessionId: 's', runId: 'r' }, { signal: '$error', durationMs: 1, error: failure })
+
+      // assert
+      expect(obs.calls.onRunEnd[0]!.event.error).toBe(failure)
+    })
+
+    it.each([
+      ['without an error', { signal: 'done', durationMs: 1 }, false],
+      ['with an undefined error', { signal: '$error', durationMs: 1, error: undefined }, true],
+    ])('keeps the error key as passed for an event %s', (_name, event, hasError) => {
+      // arrange
+      const obs = new MockObserver()
+
+      // act
+      obs.onRunEnd({ agentId: 'a', sessionId: 's', runId: 'r' }, event)
+
+      // assert
+      expect('error' in obs.calls.onRunEnd[0]!.event).toBe(hasError)
+    })
   })
 
   // -----------------------------------------------------------------------
