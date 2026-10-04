@@ -17,7 +17,7 @@ pnpm add -D @noetaris/harness-testing
 Peer dependency:
 
 ```bash
-pnpm add @noetaris/harness   # 0.6.0 or later
+pnpm add @noetaris/harness   # 0.12.0 or later
 ```
 
 ## Quick Start
