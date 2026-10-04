@@ -18,6 +18,7 @@ export {
   type OnStepErrorCall,
   type OnInterruptCall,
   type OnEventCall,
+  type OnStepSettledCall,
 } from './mock-observer.js'
 
 export {

@@ -1,4 +1,4 @@
-import type { Observer, RunContext, StepContext } from '@noetaris/harness'
+import type { Observer, RunContext, StepContext, StepSettledEvent } from '@noetaris/harness'
 
 // -----------------------------------------------------------------------
 // Call record shapes — one per Observer method
@@ -46,6 +46,33 @@ export interface OnEventCall {
   payload: unknown
 }
 
+/**
+ * Record of one onStepSettled call. When the step returned an update, `event.update` is a copy
+ * taken when the step settled: each top-level key is copied with `structuredClone`, and a key
+ * whose value can't be cloned (a function, for example) keeps its reference. Compare it with
+ * `toEqual`, not `toBe`; class instances come back as plain objects.
+ */
+export interface OnStepSettledCall {
+  ctx: StepContext
+  event: StepSettledEvent
+}
+
+function copyUpdate(update: Record<string, unknown>): Record<string, unknown> {
+  const copy: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(update)) {
+    try {
+      copy[key] = structuredClone(value)
+    } catch {
+      copy[key] = value
+    }
+  }
+  return copy
+}
+
+function sameScope(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((name, i) => name === b[i])
+}
+
 // -----------------------------------------------------------------------
 // MockObserver
 // -----------------------------------------------------------------------
@@ -75,6 +102,7 @@ export class MockObserver implements Observer {
     onStepError: OnStepErrorCall[]
     onInterrupt: OnInterruptCall[]
     onEvent:     OnEventCall[]
+    onStepSettled: OnStepSettledCall[]
   }
 
   constructor() {
@@ -86,6 +114,7 @@ export class MockObserver implements Observer {
       onStepError: [],
       onInterrupt: [],
       onEvent: [],
+      onStepSettled: [],
     }
   }
 
@@ -103,6 +132,19 @@ export class MockObserver implements Observer {
   }
 
   /**
+   * Filter onStepSettled records by the scope the step ran in.
+   *
+   * @param branchPath - The branch path to match exactly (outermost branch first); `[]`, the
+   *   default, is the top level, fork nodes included. A nested branch's steps don't match their
+   *   enclosing branch's path.
+   * @returns A new array of the matching records, in call order, across every run this observer
+   *   saw (tell runs apart with `ctx.runId`). Empty when no step ran in that scope.
+   */
+  settled(branchPath: readonly string[] = []): OnStepSettledCall[] {
+    return this.calls.onStepSettled.filter(c => sameScope(c.ctx.branchPath ?? [], branchPath))
+  }
+
+  /**
    * Clear all recorded calls.
    * Resets every array in calls to empty.
    */
@@ -115,6 +157,7 @@ export class MockObserver implements Observer {
       onStepError: [],
       onInterrupt: [],
       onEvent: [],
+      onStepSettled: [],
     }
   }
 
@@ -144,5 +187,10 @@ export class MockObserver implements Observer {
 
   onEvent(ctx: StepContext, name: string, payload: unknown): void {
     this.calls.onEvent.push({ ctx, name, payload })
+  }
+
+  onStepSettled(ctx: StepContext, event: StepSettledEvent): void {
+    const recorded = event.update === undefined ? event : { ...event, update: copyUpdate(event.update) }
+    this.calls.onStepSettled.push({ ctx, event: recorded })
   }
 }

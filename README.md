@@ -6,7 +6,7 @@ Testing utilities for [@noetaris/harness](https://github.com/noetaris-lab/harnes
 
 - **`runStep`** — executes a single named step in isolation with a synthetic `ctx`, capturing state updates, interrupts, and errors in a typed result
 - **`runRoute`** — invokes a step's `route` function directly with a synthetic state snapshot
-- **`MockObserver`** — records all harness lifecycle calls (`onRunStart`, `onStepEnd`, `onEvent`, …) for assertion
+- **`MockObserver`** — records all harness lifecycle calls (`onRunStart`, `onStepEnd`, `onEvent`, `onStepSettled`, …) for assertion, including the path an agent took and each step's signal, next step and update
 
 ## Installation
 
@@ -17,7 +17,7 @@ pnpm add -D @noetaris/harness-testing
 Peer dependency:
 
 ```bash
-pnpm add @noetaris/harness
+pnpm add @noetaris/harness   # 0.6.0 or later
 ```
 
 ## Quick Start
@@ -197,9 +197,32 @@ obs.calls.onStepEnd    // OnStepEndCall[]
 obs.calls.onStepError  // OnStepErrorCall[]
 obs.calls.onInterrupt  // OnInterruptCall[]
 obs.calls.onEvent      // OnEventCall[]
+obs.calls.onStepSettled // OnStepSettledCall[] — one per step: outcome, update, signal, next, …
 ```
 
 All arrays are always present (never null) even if no calls were made.
+
+`onStepSettled` records keep `event.update` as a copy taken when the step settled, so a later step that changes state in place does not change it. Each top-level key is copied with `structuredClone`; a key whose value can't be cloned (a function, for example) keeps its reference. Compare updates with `toEqual`, not `toBe`; class instances come back as plain objects. Every other field is kept as the harness passed it.
+
+#### `obs.settled(branchPath?): OnStepSettledCall[]`
+
+Returns the `onStepSettled` records of the steps that ran in one scope, in call order: the top level by default (`[]`, fork nodes included), or the fork branch named by `branchPath` (outermost branch first). The match is exact — `settled(['x'])` does not include the steps of a fork nested inside branch `x`. Fork branches run concurrently, so steps of different branches can interleave in `calls.onStepSettled`; within one scope the order is fixed.
+
+```typescript
+// a → b → c
+await agent.run({}, { observer: obs })
+expect(obs.settled().map(c => c.ctx.stepName)).toEqual(['a', 'b', 'c'])
+expect(obs.settled()[0].event.signal).toBe('go')
+expect(obs.settled()[0].event.next).toEqual({ kind: 'step', name: 'b' })
+expect(obs.settled()[0].event.update).toEqual({ a: 1 })
+
+// prep → fork fan [x: sx1 → sx2, y: sy1 → sy2] → merge
+expect(obs.settled().map(c => c.ctx.stepName)).toEqual(['prep', 'fan', 'merge'])
+expect(obs.settled(['x']).map(c => c.ctx.stepName)).toEqual(['sx1', 'sx2'])
+expect(obs.settled(['x']).map(c => c.event.update)).toEqual([{ xs: ['sx1'] }, { xs: ['sx1', 'sx2'] }])
+```
+
+The records span every run the observer saw (a resumed run included); `ctx.runId` tells the runs apart.
 
 #### `obs.events(name): unknown[]`
 

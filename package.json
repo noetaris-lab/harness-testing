@@ -40,7 +40,7 @@
   },
   "dependencies": {},
   "peerDependencies": {
-    "@noetaris/harness": "*"
+    "@noetaris/harness": ">=0.6.0"
   },
   "devDependencies": {
     "@noetaris/harness": "link:../core",
